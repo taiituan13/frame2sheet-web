@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tool Cắt Tab Sang Sheet Nhạc - Pro</title>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f4f4f9; padding: 20px; text-align: center; }
+        .container { max-width: 800px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+        input { width: 70%; padding: 10px; margin-bottom: 10px; font-size: 16px; border: 1px solid #ccc; border-radius: 5px; }
+        .btn-group { margin-bottom: 20px; }
+        button { padding: 10px 15px; font-size: 15px; cursor: pointer; border: none; border-radius: 5px; font-weight: bold; margin: 0 5px; color: white; }
+        
+        .btn-load { background: #007bff; }
+        .btn-draw { background: #ffc107; color: #000; }
+        .btn-gen { background: #28a745; display: none; }
+        button:disabled { background: #6c757d; cursor: not-allowed; }
+        
+        /* Khu vực Video và Lớp kính vẽ */
+        #player-wrapper { 
+            position: relative; width: 100%; max-width: 800px; aspect-ratio: 16/9; 
+            background: #000; margin: 0 auto; display: none; box-shadow: 0 4px 8px rgba(0,0,0,0.2);
+        }
+        #yt-iframe { width: 100%; height: 100%; border: none; }
+        
+        /* Tấm kính đè lên video. Mặc định cho phép click xuyên qua (pointer-events: none) để tua video */
+        #workspace { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            pointer-events: none; cursor: crosshair; z-index: 10;
+        }
+        /* Hộp màu đỏ */
+        #crop-box { position: absolute; border: 2px solid red; background: rgba(255, 0, 0, 0.3); display: none; pointer-events: none; }
+        
+        #status { margin-top: 15px; font-weight: bold; color: #0056b3; }
+        .instruction { font-size: 14px; color: #555; text-align: left; background: #e9ecef; padding: 10px; border-radius: 5px; margin-bottom: 15px;}
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🎸 Chuyển Video Thành Sheet Nhạc (Bản nâng cấp) 🎶</h2>
+    
+    <input type="text" id="yt-url" placeholder="Dán link YouTube (VD: https://www.youtube.com/watch?v=...)">
+    
+    <div class="btn-group">
+        <button class="btn-load" onclick="loadVideo()">1. Tải Video</button>
+        <button class="btn-draw" id="btn-draw" onclick="toggleDrawMode()" style="display:none;">2. Chốt Video & Bắt đầu vẽ</button>
+    </div>
+
+    <div class="instruction" id="instruction" style="display:none;">
+        <b>Hướng dẫn:</b><br>
+        - Bước 1: Bấm Play và tua video đến đúng đoạn có khuông nhạc rõ nhất, rồi Tạm dừng.<br>
+        - Bước 2: Bấm nút "Chốt Video & Bắt đầu vẽ" màu vàng ở trên.<br>
+        - Bước 3: Dùng chuột khoanh vùng khuông nhạc.
+    </div>
+
+    <div id="player-wrapper">
+        <iframe id="yt-iframe" src="" allowfullscreen></iframe>
+        <div id="workspace">
+            <div id="crop-box"></div>
+        </div>
+    </div>
+    
+    <br>
+    <button class="btn-gen" id="btn-generate" onclick="generateSheet()">3. Chạy API & Tải PDF</button>
+    <p id="status"></p>
+</div>
+
+<script>
+    let cropData = { x_pct: 0, y_pct: 0, w_pct: 0, h_pct: 0 };
+    let isDrawing = false;
+    let startX, startY;
+    let isDrawModeActive = false;
+
+    // Lấy ID video từ link
+    function getYouTubeID(url) {
+        let regex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i;
+        let match = url.match(regex);
+        return match ? match[1] : null;
+    }
+
+    function loadVideo() {
+        const url = document.getElementById('yt-url').value;
+        const vid = getYouTubeID(url);
+        if (!vid) { alert("Link YouTube không hợp lệ!"); return; }
+
+        // Nhúng video vào iframe
+        document.getElementById('yt-iframe').src = `https://www.youtube.com/embed/${vid}?rel=0`;
+        document.getElementById('player-wrapper').style.display = "block";
+        document.getElementById('btn-draw').style.display = "inline-block";
+        document.getElementById('instruction').style.display = "block";
+        
+        // Reset trạng thái
+        isDrawModeActive = false;
+        document.getElementById('workspace').style.pointerEvents = "none";
+        document.getElementById('btn-draw').innerText = "2. Chốt Video & Bắt đầu vẽ";
+        document.getElementById('btn-generate').style.display = "none";
+        document.getElementById('crop-box').style.display = "none";
+    }
+
+    // Bật/Tắt chế độ vẽ
+    function toggleDrawMode() {
+        isDrawModeActive = !isDrawModeActive;
+        const workspace = document.getElementById('workspace');
+        const btnDraw = document.getElementById('btn-draw');
+
+        if (isDrawModeActive) {
+            // Bật lớp kính lên, chặn click vào video
+            workspace.style.pointerEvents = "auto";
+            workspace.style.background = "rgba(0,0,0,0.1)"; // Hơi tối đi một xíu để nhận biết
+            btnDraw.innerText = "❌ Hủy vẽ (Mở khóa video)";
+            document.getElementById('btn-generate').style.display = "inline-block";
+        } else {
+            // Tắt lớp kính, cho phép tua video lại
+            workspace.style.pointerEvents = "none";
+            workspace.style.background = "transparent";
+            btnDraw.innerText = "2. Chốt Video & Bắt đầu vẽ";
+            document.getElementById('crop-box').style.display = "none"; // Ẩn vùng đã vẽ
+            cropData = { x_pct: 0, y_pct: 0, w_pct: 0, h_pct: 0 }; // Reset data
+            document.getElementById('btn-generate').style.display = "none";
+        }
+    }
+
+    // --- LOGIC KÉO THẢ CHUỘT ---
+    const workspace = document.getElementById('workspace');
+    const cropBox = document.getElementById('crop-box');
+
+    workspace.addEventListener('mousedown', (e) => {
+        if (!isDrawModeActive) return;
+        isDrawing = true;
+        let rect = workspace.getBoundingClientRect();
+        startX = e.clientX - rect.left;
+        startY = e.clientY - rect.top;
+        
+        cropBox.style.left = startX + 'px';
+        cropBox.style.top = startY + 'px';
+        cropBox.style.width = '0px';
+        cropBox.style.height = '0px';
+        cropBox.style.display = 'block';
+    });
+
+    workspace.addEventListener('mousemove', (e) => {
+        if (!isDrawing) return;
+        let rect = workspace.getBoundingClientRect();
+        let currentX = e.clientX - rect.left;
+        let currentY = e.clientY - rect.top;
+
+        // Tính toán vẽ hộp
+        let w = Math.abs(currentX - startX);
+        let h = Math.abs(currentY - startY);
+        let left = Math.min(startX, currentX);
+        let top = Math.min(startY, currentY);
+
+        cropBox.style.left = left + 'px';
+        cropBox.style.top = top + 'px';
+        cropBox.style.width = w + 'px';
+        cropBox.style.height = h + 'px';
+
+        // LƯU TỶ LỆ PHẦN TRĂM
+        cropData.x_pct = left / rect.width;
+        cropData.y_pct = top / rect.height;
+        cropData.w_pct = w / rect.width;
+        cropData.h_pct = h / rect.height;
+    });
+
+    window.addEventListener('mouseup', () => { isDrawing = false; });
+
+    // --- GỌI API BACKEND ---
+    async function generateSheet() {
+        if (cropData.w_pct === 0) { alert("Bạn chưa khoanh vùng Sheet nhạc!"); return; }
+
+        const url = document.getElementById('yt-url').value;
+        const btn = document.getElementById('btn-generate');
+        const status = document.getElementById('status');
+
+        btn.disabled = true;
+        btn.innerText = "⏳ Đang xử lý Video (khoảng 1-2 phút)...";
+        status.innerText = "Đang tải video và cắt ảnh. Hãy nhâm nhi ngụm trà/cà phê nhé...";
+
+        try {
+            const response = await fetch("https://frame2sheet-api.onrender.com/api/generate-sheet", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    youtube_url: url,
+                    x_pct: cropData.x_pct,
+                    y_pct: cropData.y_pct,
+                    w_pct: cropData.w_pct,
+                    h_pct: cropData.h_pct
+                })
+            });
+
+            if (!response.ok) throw new Error("API bị lỗi hoặc xử lý thất bại!");
+
+            const blob = await response.blob();
+            const downloadUrl = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = downloadUrl;
+            a.download = "Ban_Nhac_Cua_Duc.pdf";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+
+            status.innerText = "🎉 Hoàn tất! File đã được tải xuống.";
+        } catch (error) {
+            status.innerText = "❌ Lỗi: " + error.message;
+        } finally {
+            btn.disabled = false;
+            btn.innerText = "3. Chạy API & Tải PDF";
+        }
+    }
+</script>
+
+</body>
+</html>
